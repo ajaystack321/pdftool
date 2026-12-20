@@ -1,5 +1,13 @@
 ﻿import io
 import streamlit as st
+
+import pdfplumber
+from docx import Document
+from openpyxl import Workbook
+from pptx import Presentation
+from pptx.util import Inches, Pt
+
+import fitz
 from pathlib import Path
 from PIL import Image, ImageOps
 from pypdf import PdfReader, PdfWriter
@@ -74,7 +82,7 @@ st.sidebar.caption("Professional Document Workspace")
 
 pages = [
     "Dashboard","Image to PDF","Merge PDF","Split PDF",
-    "Rotate PDF","Compress PDF","Protect PDF","PDF Details"
+    "Rotate PDF","Compress PDF","Protect PDF","PDF Details", "Page Manager", "PDF Converter"
 ]
 
 page = st.sidebar.radio("NAVIGATION",pages)
@@ -247,6 +255,419 @@ elif page == "PDF Details":
             })
         except Exception as e:
             st.error(str(e))
+
+
+elif page == "Page Manager":
+
+    st.subheader("Advanced PDF Page Manager")
+    st.write("Preview, reorder, extract and delete PDF pages.")
+
+    uploaded = st.file_uploader(
+        "Upload PDF document",
+        type=["pdf"],
+        key="page_manager_upload"
+    )
+
+    password = st.text_input(
+        "PDF password, if required",
+        type="password",
+        key="page_manager_password"
+    )
+
+    if uploaded:
+        try:
+            reader = pdf_reader(uploaded, password)
+            total = len(reader.pages)
+
+            st.info(f"Document contains {total} pages.")
+
+            # PDF visual preview
+            st.markdown("### Visual page preview")
+
+            preview_count = min(total, 20)
+            cols = st.columns(4)
+
+            pdf_doc = fitz.open(
+                stream=uploaded.getvalue(),
+                filetype="pdf"
+            )
+
+            if pdf_doc.needs_pass:
+                if not pdf_doc.authenticate(password):
+                    raise ValueError("Incorrect PDF password.")
+
+            for i in range(preview_count):
+                page_obj = pdf_doc.load_page(i)
+                pix = page_obj.get_pixmap(
+                    matrix=fitz.Matrix(0.65, 0.65),
+                    alpha=False
+                )
+
+                with cols[i % 4]:
+                    st.image(
+                        pix.tobytes("png"),
+                        caption=f"Page {i+1}",
+                        use_container_width=True
+                    )
+
+            if total > 20:
+                st.caption(
+                    f"Showing first 20 of {total} pages. "
+                    "All pages are available for editing below."
+                )
+
+            pdf_doc.close()
+
+            st.divider()
+
+            # Reorder pages
+            st.markdown("### Reorder PDF pages")
+
+            default_order = ",".join(
+                str(i) for i in range(1, total + 1)
+            )
+
+            order = st.text_input(
+                "Enter the new page order",
+                value=default_order,
+                help="Example: 3,1,2,4. Include every page exactly once."
+            )
+
+            if st.button("Export reordered PDF", type="primary"):
+                indexes = page_indexes(order, total)
+
+                if len(indexes) != total or set(indexes) != set(range(total)):
+                    raise ValueError(
+                        "Include every original page exactly once."
+                    )
+
+                writer = PdfWriter()
+
+                for index in indexes:
+                    writer.add_page(reader.pages[index])
+
+                download(
+                    output_pdf(writer),
+                    "reordered_document.pdf"
+                )
+
+            st.divider()
+
+            # Delete pages
+            st.markdown("### Delete selected pages")
+
+            delete_pages = st.multiselect(
+                "Select pages to delete",
+                options=list(range(1, total + 1))
+            )
+
+            if st.button("Delete pages and export", type="primary"):
+                if not delete_pages:
+                    st.warning("Select at least one page.")
+                elif len(delete_pages) >= total:
+                    st.error("At least one page must remain.")
+                else:
+                    writer = PdfWriter()
+
+                    for i, p in enumerate(reader.pages, start=1):
+                        if i not in delete_pages:
+                            writer.add_page(p)
+
+                    download(
+                        output_pdf(writer),
+                        "pages_removed.pdf"
+                    )
+
+            st.divider()
+
+            # Extract individual page
+            st.markdown("### Download individual page")
+
+            selected = st.number_input(
+                "Page number",
+                min_value=1,
+                max_value=total,
+                value=1,
+                step=1
+            )
+
+            if st.button("Extract individual page"):
+                writer = PdfWriter()
+                writer.add_page(reader.pages[selected - 1])
+
+                download(
+                    output_pdf(writer),
+                    f"page_{selected}.pdf"
+                )
+
+            # Extract selected pages into one PDF
+            st.divider()
+            st.markdown("### Extract multiple pages")
+
+            extract_spec = st.text_input(
+                "Page numbers (example: 1,3,5-7)",
+                key="manager_extract_spec"
+            )
+
+            if st.button("Export selected pages"):
+                indexes = page_indexes(extract_spec, total)
+                writer = PdfWriter()
+
+                for index in indexes:
+                    writer.add_page(reader.pages[index])
+
+                download(
+                    output_pdf(writer),
+                    "selected_pages.pdf"
+                )
+
+        except Exception as e:
+            st.error(f"PDF page manager error: {e}")
+
+
+
+elif page == "PDF Converter":
+
+    st.subheader("Professional PDF Converter")
+
+    st.write(
+        "Convert PDF documents into editable Word, Excel "
+        "and PowerPoint files."
+    )
+
+    uploaded = st.file_uploader(
+        "Upload PDF document",
+        type=["pdf"],
+        key="converter_upload"
+    )
+
+    password = st.text_input(
+        "PDF password, if required",
+        type="password",
+        key="converter_password"
+    )
+
+    conversion = st.selectbox(
+        "Choose conversion format",
+        [
+            "PDF to Word (DOCX)",
+            "PDF to Excel (XLSX)",
+            "PDF to PowerPoint (PPTX)",
+            "PDF to Text (TXT)"
+        ]
+    )
+
+    if uploaded and st.button(
+        "Convert Document",
+        type="primary",
+        use_container_width=True
+    ):
+
+        try:
+            uploaded.seek(0)
+
+            with pdfplumber.open(
+                uploaded,
+                password=password or ""
+            ) as pdf:
+
+                pages = pdf.pages
+
+                if not pages:
+                    raise ValueError("PDF contains no pages.")
+
+                # PDF TO WORD
+                if conversion == "PDF to Word (DOCX)":
+
+                    doc = Document()
+
+                    doc.add_heading(
+                        "Converted PDF Document",
+                        level=1
+                    )
+
+                    for index, page in enumerate(pages):
+                        text = page.extract_text() or ""
+
+                        if text.strip():
+                            doc.add_paragraph(text)
+                        else:
+                            doc.add_paragraph(
+                                "[No extractable text on this page]"
+                            )
+
+                        if index < len(pages) - 1:
+                            doc.add_page_break()
+
+                    output = io.BytesIO()
+                    doc.save(output)
+
+                    st.success("Word conversion completed.")
+
+                    st.download_button(
+                        "Download Word Document",
+                        output.getvalue(),
+                        "converted_document.docx",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        use_container_width=True
+                    )
+
+                # PDF TO EXCEL
+                elif conversion == "PDF to Excel (XLSX)":
+
+                    workbook = Workbook()
+                    default_sheet = workbook.active
+                    workbook.remove(default_sheet)
+
+                    for index, page in enumerate(pages):
+                        sheet = workbook.create_sheet(
+                            title=f"Page_{index+1}"
+                        )
+
+                        tables = page.extract_tables()
+
+                        if tables:
+                            row_number = 1
+
+                            for table_number, table in enumerate(tables, 1):
+                                sheet.cell(
+                                    row=row_number,
+                                    column=1,
+                                    value=f"Table {table_number}"
+                                )
+
+                                row_number += 1
+
+                                for row in table:
+                                    for col, value in enumerate(
+                                        row, start=1
+                                    ):
+                                        sheet.cell(
+                                            row=row_number,
+                                            column=col,
+                                            value=value
+                                        )
+                                    row_number += 1
+
+                                row_number += 1
+
+                        else:
+                            text = page.extract_text() or ""
+                            sheet.cell(
+                                row=1,
+                                column=1,
+                                value="Extracted Page Text"
+                            )
+                            sheet.cell(
+                                row=2,
+                                column=1,
+                                value=text
+                            )
+
+                    output = io.BytesIO()
+                    workbook.save(output)
+
+                    st.success("Excel conversion completed.")
+
+                    st.download_button(
+                        "Download Excel Workbook",
+                        output.getvalue(),
+                        "converted_document.xlsx",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True
+                    )
+
+                # PDF TO POWERPOINT
+                elif conversion == "PDF to PowerPoint (PPTX)":
+
+                    presentation = Presentation()
+
+                    presentation.slide_width = Inches(13.333)
+                    presentation.slide_height = Inches(7.5)
+
+                    for index, page in enumerate(pages):
+
+                        slide = presentation.slides.add_slide(
+                            presentation.slide_layouts[6]
+                        )
+
+                        title_box = slide.shapes.add_textbox(
+                            Inches(0.5),
+                            Inches(0.25),
+                            Inches(12.3),
+                            Inches(0.5)
+                        )
+
+                        title_box.text_frame.text = (
+                            f"PDF Page {index+1}"
+                        )
+
+                        text = page.extract_text() or (
+                            "No extractable text found."
+                        )
+
+                        text_box = slide.shapes.add_textbox(
+                            Inches(0.6),
+                            Inches(1),
+                            Inches(12),
+                            Inches(5.9)
+                        )
+
+                        frame = text_box.text_frame
+                        frame.word_wrap = True
+                        frame.text = text
+
+                        for paragraph in frame.paragraphs:
+                            for run in paragraph.runs:
+                                run.font.size = Pt(15)
+
+                    output = io.BytesIO()
+                    presentation.save(output)
+
+                    st.success("PowerPoint conversion completed.")
+
+                    st.download_button(
+                        "Download PowerPoint",
+                        output.getvalue(),
+                        "converted_document.pptx",
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        use_container_width=True
+                    )
+
+                # PDF TO TEXT
+                elif conversion == "PDF to Text (TXT)":
+
+                    text_content = []
+
+                    for index, page in enumerate(pages):
+                        text_content.append(
+                            f"PAGE {index+1}\n"
+                        )
+                        text_content.append(
+                            page.extract_text() or ""
+                        )
+                        text_content.append("\n\n")
+
+                    output = "".join(text_content)
+
+                    st.success("Text extraction completed.")
+
+                    st.download_button(
+                        "Download Text File",
+                        output.encode("utf-8"),
+                        "converted_document.txt",
+                        "text/plain",
+                        use_container_width=True
+                    )
+
+                st.caption(
+                    f"Processed {len(pages)} PDF pages."
+                )
+
+        except Exception as e:
+            st.error(f"Conversion failed: {e}")
+
+
 
 st.divider()
 st.caption("Pro PDF Studio | Professional Document Management")
